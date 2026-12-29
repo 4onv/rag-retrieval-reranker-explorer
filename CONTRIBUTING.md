@@ -20,16 +20,17 @@ For anything bigger than a small fix, please **open an issue first** and describ
 | [`backend/`](backend) | REST API that embeds, retrieves and reranks documents | Python, Django, Django REST Framework, sentence-transformers, LangChain Groq |
 | [`frontend/`](frontend) | The explorer UI, including the 2D embedding plot | React, Vite, Plotly, Vitest |
 | [`packages/llm-reranker/`](packages/llm-reranker) | The reranker as a standalone, zero-dependency npm package | TypeScript, tsup, Vitest |
+| [`packages/llm-reranker-py/`](packages/llm-reranker-py) | The same reranker as a Python package | Python, httpx, pytest, mypy |
 | [`docs/screenshots/`](docs/screenshots) | Images used in the README | |
-| [`.github/`](.github) | CI workflow, issue and pull request templates | GitHub Actions |
+| [`.github/`](.github) | CI workflows, issue and pull request templates | GitHub Actions |
 
-The reranking prompt and response validation exist in two places: [`backend/retrieval/services.py`](backend/retrieval/services.py) and [`packages/llm-reranker/src/rerank.ts`](packages/llm-reranker/src/rerank.ts). If you change how candidates are scored or validated in one, change the other to match, or explain in your pull request why they should differ.
+The reranking prompt and response validation exist in three places: [`backend/retrieval/services.py`](backend/retrieval/services.py), [`packages/llm-reranker/src/rerank.ts`](packages/llm-reranker/src/rerank.ts) and [`packages/llm-reranker-py/src/llm_reranker/_core.py`](packages/llm-reranker-py/src/llm_reranker/_core.py). If you change how candidates are scored or validated in one, change the others to match, or explain in your pull request why they should differ.
 
 ## Development setup
 
 You need:
 
-- **Python 3.10 or newer** for the backend
+- **Python 3.10 or newer** for the backend and the Python package
 - **Node.js 22 or newer** for the frontend and for the npm package's build tools (the published package itself runs on Node 18+)
 - A **Groq API key** ([free at console.groq.com](https://console.groq.com/keys)) only if you want to try live reranking. The test suites never call Groq.
 
@@ -39,6 +40,7 @@ Fork the repository, clone your fork, then run from the repository root:
 cp .env.example .env            # add your GROQ_API_KEY here if you have one
 python3 -m venv .venv
 .venv/bin/pip install -r backend/requirements.txt
+.venv/bin/pip install -e ./packages/llm-reranker-py mypy pytest
 (cd frontend && npm install)
 (cd packages/llm-reranker && npm install)
 ```
@@ -74,9 +76,13 @@ cd frontend && npm test && npm run lint && npm run build
 
 # npm package
 cd packages/llm-reranker && npm run typecheck && npm test && npm run build && npm run verify-pack
+
+# Python package
+.venv/bin/mypy --strict packages/llm-reranker-py/src
+.venv/bin/pytest packages/llm-reranker-py
 ```
 
-CI runs the package checks automatically on every pull request that touches `packages/llm-reranker/`. Please run the backend and frontend checks locally; CI doesn't cover them yet.
+CI runs the package checks automatically on every pull request that touches `packages/llm-reranker/` or `packages/llm-reranker-py/`. Please run the backend and frontend checks locally; CI doesn't cover them yet.
 
 ## Working on `llm-reranker`
 
@@ -100,6 +106,14 @@ import { rerank } from './dist/index.js';
 console.log(await rerank('Which fruit is high in potassium?', ['Paris is in France.', 'Bananas are rich in potassium.']));
 "
 ```
+
+## Working on the Python `llm-reranker`
+
+- **Same behaviour as the npm package.** The prompt, defaults, retries and validation have to match `packages/llm-reranker/src/rerank.ts`. If the two have to differ, say why in your pull request.
+- **`httpx` is the only runtime dependency.** If you think another one is needed, open an issue to discuss it first.
+- **Sync and async share their logic.** It lives in `_core.py`, which does no I/O. `_rerank.py` only sends the request and waits between retries.
+- **Tests for every behaviour change.** Tests live in `tests/test_rerank.py` and use `httpx.MockTransport`, so they are fast and offline. Cover both `rerank` and `arerank`.
+- **Public API changes** need matching updates to the package [README](packages/llm-reranker-py/README.md) and an entry under "Unreleased" in the [CHANGELOG](packages/llm-reranker-py/CHANGELOG.md).
 
 ## Code style
 
