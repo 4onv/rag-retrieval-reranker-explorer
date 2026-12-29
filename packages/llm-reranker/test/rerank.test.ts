@@ -240,6 +240,66 @@ describe('rerank', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    { error: { code: 429, message: 'Rate limit exceeded' }, status: 429, requests: 2 },
+    { error: { code: 403, message: 'Input was flagged' }, status: 403, requests: 1 },
+    { error: { message: 'No status' }, status: undefined, requests: 2 },
+    { error: { code: 'blocked', message: 'Text code' }, status: undefined, requests: 2 },
+  ])('reports errors in HTTP 200 replies ($error.message)', async ({ error, status, requests }) => {
+    vi.useFakeTimers();
+    const fetch = fakeFetch(Response.json({ error }), Response.json({ error }));
+    const assertion = expect(rerank('query', ['doc'], { fetch })).rejects.toMatchObject({
+      code: 'provider_error',
+      status,
+      message: expect.stringContaining(error.message),
+    });
+    await Promise.all([assertion, vi.runAllTimersAsync()]);
+    expect(fetch).toHaveBeenCalledTimes(requests);
+  });
+
+  it('reports the first choice error before trying to parse truncated content', async () => {
+    vi.useFakeTimers();
+    const reply = {
+      error: null,
+      choices: [{
+        message: { content: '{"rankings":[' },
+        error: { code: 502, message: 'Provider disconnected' },
+      }],
+    };
+    const fetch = fakeFetch(Response.json(reply), Response.json(reply));
+    const assertion = expect(rerank('query', ['doc'], { fetch })).rejects.toMatchObject({
+      code: 'provider_error',
+      status: 502,
+      message: expect.stringContaining('Provider disconnected'),
+    });
+    await Promise.all([assertion, vi.runAllTimersAsync()]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('honours Retry-After on a rate limit in an otherwise successful response', async () => {
+    vi.useFakeTimers();
+    const fetch = fakeFetch(
+      Response.json({ error: { code: 429, message: 'Slow down' } }, { headers: { 'retry-after': '2' } }),
+      completion(rankings([0, 80])),
+    );
+    const pending = rerank('query', ['doc'], { fetch });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await pending)[0]?.score).toBe(80);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('accepts null errors on both the reply and the first choice', async () => {
+    const fetch = fakeFetch(Response.json({
+      error: null,
+      choices: [{ error: null, message: { content: JSON.stringify(rankings([0, 80])) } }],
+    }));
+    const results = await rerank('query', ['doc'], { fetch });
+    expect(results[0]?.score).toBe(80);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('does not retry client errors such as HTTP 401', async () => {
     const fetch = fakeFetch(new Response('{"error":{"message":"Invalid API Key"}}', { status: 401 }));
 

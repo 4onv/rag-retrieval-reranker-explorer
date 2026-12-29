@@ -169,7 +169,25 @@ async function requestCompletion({ url, apiKey, model, prompt, signal, fetchImpl
   } catch (error) {
     throw new RerankError('invalid_response', 'The LLM provider returned a body that is not JSON.', { cause: error });
   }
-  const content = (data as { choices?: { message?: { content?: unknown } }[] } | null)?.choices?.[0]?.message?.content;
+  const reply = data as {
+    error?: unknown;
+    choices?: { error?: unknown; message?: { content?: unknown } }[];
+  } | null;
+  const choice = reply?.choices?.[0];
+  // A provider can fail after sending HTTP 200, leaving a partial message in the first choice.
+  const error = reply?.error ?? choice?.error;
+  if (error != null) {
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    const status = typeof code === 'number' && Number.isInteger(code) ? code : undefined;
+    const detail = typeof error === 'string' ? error : message;
+    const preview = typeof detail === 'string' ? detail.trim().slice(0, ERROR_BODY_PREVIEW_LENGTH) : '';
+    throw new RerankError(
+      'provider_error',
+      `The LLM provider reported an error${preview ? `: ${preview}` : '.'}`,
+      { status, cause: new ProviderResponse(response.status, response.headers, JSON.stringify(data)) },
+    );
+  }
+  const content = choice?.message?.content;
   if (typeof content !== 'string') {
     throw new RerankError('invalid_response', 'The LLM provider returned no message content.', { cause: data });
   }
@@ -210,7 +228,7 @@ export function parseScores(content: string, count: number): number[] {
   return scores as number[];
 }
 
-/** Details of a non-2xx provider response, attached as `RerankError.cause`. */
+/** HTTP response details for a provider error, attached as `RerankError.cause`. */
 export class ProviderResponse {
   constructor(
     readonly status: number,
