@@ -1,0 +1,38 @@
+name: llm-reranker-py
+
+# Tests the Python package on every change to it. It doesn't publish anything.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/llm-reranker-py/**'
+      - '.github/workflows/llm-reranker-py.yml'
+  pull_request:
+    paths:
+      - 'packages/llm-reranker-py/**'
+      - '.github/workflows/llm-reranker-py.yml'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: packages/llm-reranker-py
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      # Not an editable install, so the tests run against the files that end up in the wheel.
+      - run: python -m pip install . mypy pytest
+      - run: mypy --strict src
+      - run: pytest
