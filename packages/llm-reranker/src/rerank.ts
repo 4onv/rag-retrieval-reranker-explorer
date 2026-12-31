@@ -175,15 +175,13 @@ async function requestCompletion({ url, apiKey, model, prompt, signal, fetchImpl
   } | null;
   const choice = reply?.choices?.[0];
   // A provider can fail after sending HTTP 200, leaving a partial message in the first choice.
-  const error = reply?.error ?? choice?.error;
-  if (error != null) {
-    const { code, message } = error as { code?: unknown; message?: unknown };
+  const error = [reply?.error, choice?.error].find(hasDetails);
+  if (error) {
+    const { code } = error as { code?: unknown };
     const status = typeof code === 'number' && Number.isInteger(code) ? code : undefined;
-    const detail = typeof error === 'string' ? error : message;
-    const preview = typeof detail === 'string' ? detail.trim().slice(0, ERROR_BODY_PREVIEW_LENGTH) : '';
     throw new RerankError(
       'provider_error',
-      `The LLM provider reported an error${preview ? `: ${preview}` : '.'}`,
+      `The LLM provider reported an error: ${JSON.stringify(error).slice(0, ERROR_BODY_PREVIEW_LENGTH)}`,
       { status, cause: new ProviderResponse(response.status, response.headers, JSON.stringify(data)) },
     );
   }
@@ -192,6 +190,11 @@ async function requestCompletion({ url, apiKey, model, prompt, signal, fetchImpl
     throw new RerankError('invalid_response', 'The LLM provider returned no message content.', { cause: data });
   }
   return content;
+}
+
+/** Tells a real error from an empty one, such as `{}` or `{ message: '', code: null }`. */
+function hasDetails(error: unknown): boolean {
+  return typeof error === 'object' && error !== null ? Object.values(error).some(Boolean) : Boolean(error);
 }
 
 export function parseScores(content: string, count: number): number[] {
@@ -253,7 +256,7 @@ function isRetryable(error: unknown): boolean {
 function retryDelay(error: unknown, attempt: number): number {
   const cause = error instanceof RerankError ? error.cause : undefined;
   if (cause instanceof ProviderResponse) {
-    const retryAfter = Number(cause.headers.get('retry-after'));
+    const retryAfter = Number(cause.headers?.get?.('retry-after'));
     if (Number.isFinite(retryAfter) && retryAfter > 0) {
       return Math.min(retryAfter * 1000, RETRY_MAX_DELAY_MS);
     }

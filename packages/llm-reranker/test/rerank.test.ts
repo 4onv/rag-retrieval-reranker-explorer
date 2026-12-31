@@ -262,6 +262,7 @@ describe('rerank', () => {
     const reply = {
       error: null,
       choices: [{
+        finish_reason: 'error',
         message: { content: '{"rankings":[' },
         error: { code: 502, message: 'Provider disconnected' },
       }],
@@ -290,13 +291,43 @@ describe('rerank', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('accepts null errors on both the reply and the first choice', async () => {
+  it('shows the details of an error in an HTTP 200 reply', async () => {
+    const error = { code: 429, message: 'Provider returned error', metadata: { raw: 'rate-limited upstream' } };
+    const fetch = fakeFetch(Response.json({ error }));
+    await expect(rerank('query', ['doc'], { fetch, maxRetries: 0 })).rejects.toThrow('rate-limited upstream');
+  });
+
+  it('retries when a custom fetch returns an error without headers', async () => {
+    vi.useFakeTimers();
+    const reply = { ok: true, status: 200, json: async () => ({ error: { code: 429, message: 'Slow down' } }) };
+    const fetch = fakeFetch(reply as unknown as Response, completion(rankings([0, 80])));
+    const pending = rerank('query', ['doc'], { fetch });
+    await vi.runAllTimersAsync();
+    expect((await pending)[0]?.score).toBe(80);
+  });
+
+  it.each([
+    null, '', false, {}, { message: '', type: '', param: '', code: null },
+  ])('ignores an empty error (%j) beside a good answer', async (error) => {
     const fetch = fakeFetch(Response.json({
-      error: null,
-      choices: [{ error: null, message: { content: JSON.stringify(rankings([0, 80])) } }],
+      error,
+      choices: [{ error, message: { content: JSON.stringify(rankings([0, 80])) } }],
     }));
     const results = await rerank('query', ['doc'], { fetch });
     expect(results[0]?.score).toBe(80);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks the first choice when the top-level error is empty', async () => {
+    const fetch = fakeFetch(Response.json({
+      error: {},
+      choices: [{ finish_reason: 'error', error: { code: 403, message: 'Blocked' } }],
+    }));
+    await expect(rerank('query', ['doc'], { fetch })).rejects.toMatchObject({
+      code: 'provider_error',
+      status: 403,
+      message: expect.stringContaining('Blocked'),
+    });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
